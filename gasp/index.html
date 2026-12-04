@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GASP: Group-regularized Adaptive Structured Pruning (ACCV 2026)</title>
+  <meta name="description" content="GASP is a regularization-based structured pruning method that couples invariance-aware pruning groups with an adaptive regularization schedule. ACCV 2026.">
+  <meta property="og:title" content="GASP: Group-regularized Adaptive Structured Pruning">
+  <meta property="og:description" content="Structured pruning via group-sparse regularization, with invariance-aware groups and an adaptive regularization strength. ACCV 2026.">
+  <meta property="og:image" content="img/paper_thumb.png">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script>
+    window.MathJax = { tex: { inlineMath: [["\\(", "\\)"]], displayMath: [["\\[", "\\]"]] }, chtml: { scale: 0.95 } };
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script>
+</head>
+<body>
+  <div class="wrap-wide">
+    <nav class="site-nav" aria-label="Site">
+      <a class="home" href="../"><b>Leandro</b> Palma</a>
+      <a href="../projects/">Projects</a>
+      <a href="#method">Method</a>
+      <a href="#results">Results</a>
+      <a href="#citation">Cite</a>
+    </nav>
+
+    <header class="project-hero">
+      <p class="venue-line">ACCV 2026</p>
+      <h1><span class="gasp-word">GASP</span>Group-regularized Adaptive Structured Pruning</h1>
+      <p class="author-list">
+        <strong>Leandro Palma</strong>, Kyle Poe, Salma Tarmoun, Lachlan Ewen MacDonald, Benjamin D. Haeffele, René Vidal
+      </p>
+      <p class="affil">University of Pennsylvania</p>
+      <div class="buttons">
+        <a class="btn primary" href="GASP_ACCV2026.pdf">Read the paper (PDF)</a>
+        <!-- EDIT: once the arXiv ID exists:
+        <a class="btn" href="https://arxiv.org/abs/XXXX.XXXXX">arXiv</a> -->
+        <!-- EDIT: if you release code:
+        <a class="btn" href="https://github.com/PalmaLeandro/GASP">Code</a> -->
+        <a class="btn" href="#citation">Cite</a>
+      </div>
+    </header>
+
+    <section class="lede-grid" aria-label="Summary">
+      <div>
+        <p class="lede">Structured pruning with a sparsity-inducing regularizer is principled and comes with convergence guarantees, but in practice it is fragile: it needs hand-designed pruning groups, and small changes to the regularization strength swing the final sparsity and accuracy wildly.</p>
+        <p class="lede">GASP fixes both problems. It regularizes groups that respect the scaling invariance of two-layer transformations, and it sets the regularization strength from the distribution of group norms, so you ask for a sparsity level and get it. The result matches costly saliency-based heuristics across BERT, Llama2, OPT, ViTPose, DeiT and ResNet.</p>
+      </div>
+
+      <figure class="prune-fig" id="prune-demo">
+        <div class="mats">
+          <div>
+            <div class="mat-label">First layer <i>W</i><sub>1</sub>, rows</div>
+            <div class="mat" id="w1" aria-hidden="true"></div>
+          </div>
+          <div>
+            <div class="mat-label">Second layer <i>W</i><sub>2</sub>, columns</div>
+            <div class="mat" id="w2" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="prune-controls">
+          <label for="s-slider"><span>Target sparsity <i>s</i> = <output id="s-out">0.3</output></span><span id="s-count">3 of 10 groups removed</span></label>
+          <input id="s-slider" type="range" min="0" max="0.9" step="0.1" value="0.3">
+        </div>
+        <figcaption>Each pruning group couples a row of <i>W</i><sub>1</sub> with the matching column of <i>W</i><sub>2</sub>. Scaling one up and the other down leaves the output unchanged, so GASP penalizes both together. Move the slider to change the target sparsity; groups with the smallest ℓ<sub>2</sub> norm go first. Hover a weight to see its group.</figcaption>
+      </figure>
+    </section>
+  </div>
+
+  <main class="wrap paper">
+    <h2>Abstract</h2>
+    <p>Structured pruning has proven to be an effective technique for reducing the computational cost and memory footprint of deep networks. However, state-of-the-art structured pruning methods often rely on greedy heuristics and require careful tuning of multiple hyperparameters. In contrast, regularization-based methods promote group sparsity in the network parameters by introducing sparsity-inducing regularization to the training objective. This principled strategy enjoys convergence guarantees; however, it requires a careful design of the regularizer's pruning groups and is extremely brittle to the exact value of the regularization strength, drastically limiting its adoption. In this work, we propose Group-regularized Adaptive Structured Pruning (GASP), a principled pruning method that challenges the supremacy of costly, state-of-the-art heuristics by demonstrating that group-sparse regularization achieves comparable performance when (1) the pruning groups are chosen to account for the invariance in the scaling of parameters of the network architecture and (2) the regularization strength is dynamically adapted to the ℓ<sub>2</sub> norms of the groups, reducing costly hyperparameter tuning. Moreover, we demonstrate the generality and robustness of GASP across model families, scales, tasks, datasets and architectures by pruning well-established pretrained models in both language and vision domains, including reading comprehension on SQuAD, reasoning benchmarks such as PIQA, HellaSwag, WinoGrande, ARC-e, and ARC-c, human pose estimation on COCO, and image classification on ImageNet-1K.</p>
+
+    <h2 id="method">Method</h2>
+    <p>GASP prunes by solving a group-sparse regularized problem with a proximal gradient method, using the adaptive proximal operator of the mixed \(\ell_1/\ell_2\) norm so that it works with Adam-style optimizers:</p>
+    <div class="math-block">\[
+      \min_{\mathcal{W}}\; \mathcal{L}(\mathcal{W}) + \lambda\,\Omega_{\mathcal{G}}(\mathcal{W}),
+      \qquad
+      \mathcal{W}^{t+1} \leftarrow \operatorname{prox}_{\eta\,\Omega_{\mathcal{G}}}\!\big(\mathcal{W}^{t} - \eta\nabla\mathcal{L}(\mathcal{W}^{t})\big).
+    \]</div>
+    <p>Unlike subgradient methods, the proximal step sets whole groups exactly to zero, so no thresholding step is needed afterwards. GASP adds two ingredients on top.</p>
+
+    <h3>1. Pruning groups that respect scaling invariance</h3>
+    <p>Many building blocks of transformers are two-layer transformations that decompose into a sum over hidden units:</p>
+    <div class="math-block">\[
+      Y = W_2\,\phi(W_1X) = \sum_{i=1}^{h} W_2[:, i]\;\phi\big(W_1[i, :]\,X\big).
+    \]</div>
+    <p>When \(\phi\) is the identity or positively homogeneous (ReLU, and approximately GeLU or SwiGLU), shrinking row \(W_1[i,:]\) while growing column \(W_2[:,i]\) leaves the output unchanged. A regularizer on the first layer alone can therefore be driven down without changing the function, which makes the problem ill-posed. GASP penalizes each whole summand instead, in the MLP, in the query–key product and in the value–output product of every block \(l\):</p>
+    <div class="math-block">\[
+      \begin{aligned}
+      \Omega_{MLP}(\mathcal{W}_l) &= \sum_{i=1}^{d_{ff}} \sqrt{\|W^l_{down}[:,i]\|_2^2 + \|W^l_{up}[i,:]\|_2^2}\\[6pt]
+      \Omega_{QK}(\mathcal{W}_l) &= \sum_{i=1}^{d_k h} \sqrt{\|W^l_{Q}[i,:]\|_2^2 + \|W^l_{K}[i,:]\|_2^2}\\[6pt]
+      \Omega_{OV}(\mathcal{W}_l) &= \sum_{i=1}^{d_v h} \sqrt{\|W^l_{O}[:,i]\|_2^2 + \|W^l_{V}[i,:]\|_2^2}
+      \end{aligned}
+    \]</div>
+    <p>The same reasoning extends to ConvNets: in a ResNet block, an output filter of <code>conv1</code>, its batch-norm scale and bias, and the matching input filter of <code>conv2</code> form one group.</p>
+
+    <h3>2. A regularization strength that targets the sparsity you ask for</h3>
+    <p>Instead of tuning a fixed \(\lambda\), the user picks a target sparsity \(s\in[0,1]\). At every step GASP sets the strength proportional to the \(s\)-quantile \(q_s\) of the ℓ<sub>2</sub> norms of all pruning groups, with a linear warm-up over \(T\) steps:</p>
+    <div class="math-block">\[
+      \lambda^{t} = \alpha\, q_s(\mathcal{W}^{t})\, \min\!\left\{\frac{t}{T},\, 1\right\}.
+    \]</div>
+    <p>Starting from a dense model, the target is reached exactly when \(q_s = 0\). The schedule behaves like an augmented Lagrangian for that constraint: while \(q_s > 0\) the penalty grows with the violation, and once \(s\) of the groups are zero it switches itself off, leaving the rest of training to recover accuracy without extra regularization. Computing \(q_s\) only needs a sort of the group norms the proximal operator already computes, so the overhead is \(\mathcal{O}(k\log k)\) for \(k\) groups (about 4M for Llama2-7B).</p>
+
+    <figure class="fig fig-narrow">
+      <img src="img/hist_new.png" alt="Histograms of group ℓ2 norms at several epochs while finetuning DeiT-Base: the mass below the s-quantile collapses to zero as training proceeds." loading="lazy">
+      <figcaption>Histogram of the ℓ<sub>2</sub> norms of all pruning groups at different epochs while finetuning DeiT-Base with the adaptive schedule.</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <div class="fig-pair">
+        <img src="img/sparsity_new.png" alt="Group sparsity against optimization step for targets 0.3, 0.5 and 0.7 with alpha 0.01 and 0.1; every run settles exactly at its target." loading="lazy">
+        <img src="img/lambda_new.png" alt="Regularization strength lambda against optimization step: it rises during warm-up, peaks near T, and decays to zero once the target is met." loading="lazy">
+      </div>
+      <figcaption>Group sparsity reached and regularization strength \(\lambda\) over optimization steps for a subset of the ablations. \(\lambda\) rises during warm-up, peaks at or before \(t = T\), and drops to zero once \(q_s = 0\).</figcaption>
+    </figure>
+
+    <h2 id="results">Results</h2>
+    <p>All numbers are from the paper. FLOPs speedup is base FLOPs divided by pruned FLOPs; “—” marks methods that do not report group sparsity. Absolute FLOPs and throughput on an A40 are in the paper's appendix.</p>
+
+    <h3>Reading comprehension: BERT on SQuAD v1.1</h3>
+    <p>GASP′ uses our groups with a fixed \(\lambda\) (otherwise identical to ProxSSI): the groups alone improve the trade-off, while the fixed \(\lambda\) is visibly brittle. The adaptive schedule then hits each target exactly.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Method</th><th>Group sparsity</th><th>FLOPs speedup</th><th>Exact match</th><th>F1</th></tr></thead>
+        <tbody>
+          <tr class="base"><td>BERT-base</td><td>0%</td><td>1.00×</td><td>81.0%</td><td>88.3%</td></tr>
+          <tr class="sep"><td>ProxSSI</td><td>16.6%</td><td>1.20×</td><td>72.3%</td><td>82.0%</td></tr>
+          <tr><td>OTO</td><td>10.0%</td><td>1.11×</td><td>75.0%</td><td>84.1%</td></tr>
+          <tr><td>OTO</td><td>23.8%</td><td>1.31×</td><td>72.3%</td><td>82.1%</td></tr>
+          <tr><td>AdaHSPG+</td><td>10.0%</td><td>1.11×</td><td>75.2%</td><td>84.3%</td></tr>
+          <tr><td>AdaHSPG+</td><td>30.0%</td><td>1.41×</td><td>72.6%</td><td>82.5%</td></tr>
+          <tr class="sep"><td>GASP′ (λ = 1e-5)</td><td>4.6%</td><td>1.05×</td><td>78.6%</td><td>87.2%</td></tr>
+          <tr><td>GASP′ (λ = 5e-5)</td><td>37.5%</td><td>1.60×</td><td>75.1%</td><td>84.7%</td></tr>
+          <tr><td>GASP′ (λ = 1e-4)</td><td>76.8%</td><td>3.96×</td><td>68.8%</td><td>79.7%</td></tr>
+          <tr class="gasp sep"><td>GASP (s = 0.1)</td><td>10.0%</td><td>1.11×</td><td>78.0%</td><td>86.7%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.2)</td><td>20.0%</td><td>1.24×</td><td>77.0%</td><td>85.9%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.3)</td><td class="best">30.0%</td><td class="best">1.41×</td><td class="best">75.6%</td><td class="best">85.1%</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Commonsense reasoning: Llama2-7B</h3>
+    <p>Average zero-shot accuracy on PIQA, HellaSwag, WinoGrande, ARC-e and ARC-c after 1,000 finetuning steps on C4.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Method</th><th>Group sparsity</th><th>FLOPs speedup</th><th>Avg. zero-shot acc.</th></tr></thead>
+        <tbody>
+          <tr class="base"><td>Llama2-7B</td><td>0%</td><td>1.00×</td><td>69.0%</td></tr>
+          <tr class="sep"><td>SliceGPT</td><td>9.4%</td><td>1.10×</td><td>58.2%</td></tr>
+          <tr><td>PruneNet</td><td>12.0%</td><td>1.15×</td><td>61.7%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.5)</td><td class="best">19.2%</td><td class="best">1.19×</td><td class="best">65.3%</td></tr>
+          <tr class="sep"><td>SliceGPT</td><td>15.3%</td><td>1.18×</td><td>55.5%</td></tr>
+          <tr><td>PruneNet</td><td>16.0%</td><td>1.20×</td><td>58.6%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.7)</td><td class="best">20.6%</td><td class="best">1.21×</td><td class="best">64.9%</td></tr>
+          <tr class="sep"><td>SliceGPT</td><td>21.4%</td><td class="best">1.27×</td><td>51.5%</td></tr>
+          <tr><td>PruneNet</td><td>19.0%</td><td>1.24×</td><td>55.5%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.9)</td><td class="best">22.0%</td><td>1.23×</td><td class="best">64.2%</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Across model sizes and datasets: OPT</h3>
+    <p>Target sparsity fixed at \(s = 0.1\). Accuracy is retained or improved at every scale, and sparsity varies by at most 1.3 points across four very different finetuning corpora.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Model</th><th>Dataset</th><th>Group sparsity</th><th>FLOPs speedup</th><th>Avg. zero-shot acc.</th></tr></thead>
+        <tbody>
+          <tr class="base"><td>OPT-125M</td><td>—</td><td>0%</td><td>1.00×</td><td>41.0%</td></tr>
+          <tr class="gasp"><td>GASP</td><td>C4</td><td>4.3%</td><td>1.03×</td><td>41.3%</td></tr>
+          <tr class="base sep"><td>OPT-1.3B</td><td>—</td><td>0%</td><td>1.00×</td><td>50.6%</td></tr>
+          <tr class="gasp"><td>GASP</td><td>C4</td><td>7.1%</td><td>1.07×</td><td>52.5%</td></tr>
+          <tr class="base sep"><td>OPT-2.7B</td><td>—</td><td>0%</td><td>1.00×</td><td>53.5%</td></tr>
+          <tr class="gasp"><td>GASP</td><td>C4</td><td>7.9%</td><td>1.08×</td><td>56.1%</td></tr>
+          <tr class="base sep"><td>OPT-6.7B</td><td>—</td><td>0%</td><td>1.00×</td><td>57.7%</td></tr>
+          <tr class="gasp"><td>GASP</td><td>C4</td><td>7.2%</td><td>1.08×</td><td>58.0%</td></tr>
+          <tr class="gasp"><td>GASP</td><td>Wikitext-2</td><td>6.2%</td><td>1.06×</td><td>60.3%</td></tr>
+          <tr class="gasp"><td>GASP</td><td>Alpaca</td><td>7.5%</td><td>1.08×</td><td>59.2%</td></tr>
+          <tr class="gasp"><td>GASP</td><td>Penn Treebank</td><td>6.5%</td><td>1.07×</td><td>56.5%</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Human pose estimation: ViTPose-Base on COCO</h3>
+    <p>To our knowledge, the first structured pruning of transformer parameters for pose estimation. The baselines use task-specific architectures and token selection.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Method</th><th>Group sparsity</th><th>FLOPs speedup</th><th>AP</th></tr></thead>
+        <tbody>
+          <tr class="base"><td>ViTPose-Base</td><td>0%</td><td>1.00×</td><td>75.7%</td></tr>
+          <tr class="sep"><td>EViTP-B/JT</td><td>—</td><td>1.31×</td><td>76.5%</td></tr>
+          <tr><td>TokenP-L/D24</td><td>—</td><td>1.64×</td><td>75.1%</td></tr>
+          <tr><td>HRFormer-B</td><td>—</td><td>1.62×</td><td>75.6%</td></tr>
+          <tr class="gasp sep"><td>GASP (s = 0.1)</td><td>10.0%</td><td>1.08×</td><td>75.2%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.2)</td><td>20.0%</td><td>1.20×</td><td>75.0%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.3)</td><td>30.0%</td><td>1.35×</td><td>74.8%</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Image classification: DeiT-Base and ResNet-34 on ImageNet-1K</h3>
+    <div class="table-wrap">
+      <table>
+        <caption>DeiT-Base, finetuned with distillation for 300 epochs.</caption>
+        <thead><tr><th>Method</th><th>Group sparsity</th><th>FLOPs speedup</th><th>Top-1 acc.</th></tr></thead>
+        <tbody>
+          <tr class="base"><td>DeiT-Base</td><td>0%</td><td>1.00×</td><td>83.3%</td></tr>
+          <tr class="sep"><td>NViT</td><td>—</td><td>2.57×</td><td>83.3%</td></tr>
+          <tr><td>S²ViTE-B-40</td><td>—</td><td>1.34×</td><td>82.9%</td></tr>
+          <tr><td>AutoFormer-B</td><td>—</td><td>1.33×</td><td>82.9%</td></tr>
+          <tr><td>ViT-Slim-B</td><td>40.0%</td><td>1.65×</td><td>82.4%</td></tr>
+          <tr class="gasp sep"><td>GASP (s = 0.3)</td><td>30.0%</td><td>1.43×</td><td>81.6%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.5)</td><td>50.0%</td><td>2.00×</td><td>80.5%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.7)</td><td>70.0%</td><td>3.29×</td><td>76.8%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <caption>ResNet-34, 120 epochs with plain Adam (same setting as TCP).</caption>
+        <thead><tr><th>Method</th><th>Group sparsity</th><th>FLOPs speedup</th><th>Top-1 acc.</th></tr></thead>
+        <tbody>
+          <tr class="base"><td>ResNet-34</td><td>0%</td><td>1.00×</td><td>73.34%</td></tr>
+          <tr class="sep"><td>Taylor-FO</td><td>—</td><td>1.29×</td><td>72.83%</td></tr>
+          <tr><td>GReg</td><td>—</td><td>1.33×</td><td>73.61%</td></tr>
+          <tr><td>TPP</td><td>—</td><td>1.33×</td><td>73.77%</td></tr>
+          <tr><td>TCP</td><td>—</td><td>1.33×</td><td>73.79%</td></tr>
+          <tr class="gasp sep"><td>GASP (s = 0.20)</td><td>20.0%</td><td>1.33×</td><td>73.60%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.25)</td><td>25.0%</td><td>1.40×</td><td>73.40%</td></tr>
+          <tr class="gasp"><td>GASP (s = 0.30)</td><td>30.0%</td><td>1.48×</td><td>73.37%</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Ablations: groups and hyperparameters</h3>
+    <p>DeiT-Base on ImageNet-1K without distillation. Penalizing both layers beats penalizing the first layer only at every target, and across orders of magnitude of \(\alpha\) and \(T\) nearly every run reaches its target sparsity with almost the same accuracy.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Groups</th><th>α</th><th>T (epochs)</th><th>s</th><th>Group sparsity</th><th>FLOPs speedup</th><th>Top-1 acc.</th></tr></thead>
+        <tbody>
+          <tr class="base"><td>DeiT-Base</td><td>—</td><td>—</td><td>—</td><td>0%</td><td>1.00×</td><td>83.36%</td></tr>
+          <tr class="sep"><td>First layer only</td><td>0.01</td><td>10</td><td>0.3</td><td>18%</td><td>1.23×</td><td>75.6%</td></tr>
+          <tr><td>First layer only</td><td>0.01</td><td>10</td><td>0.5</td><td>20%</td><td>1.26×</td><td>73.6%</td></tr>
+          <tr><td>First layer only</td><td>0.01</td><td>10</td><td>0.7</td><td>22%</td><td>1.28×</td><td>70.2%</td></tr>
+          <tr class="gasp sep"><td>Both layers</td><td>0.01</td><td>10</td><td>0.3</td><td>30%</td><td>1.44×</td><td>77.1%</td></tr>
+          <tr class="gasp"><td>Both layers</td><td>0.01</td><td>10</td><td>0.5</td><td>50%</td><td>2.01×</td><td>74.6%</td></tr>
+          <tr class="gasp"><td>Both layers</td><td>0.01</td><td>10</td><td>0.7</td><td>70%</td><td>3.40×</td><td>65.9%</td></tr>
+          <tr class="gasp sep"><td>Both layers</td><td>0.001</td><td>10</td><td>0.3</td><td>24%</td><td>1.36×</td><td>77.0%</td></tr>
+          <tr class="gasp"><td>Both layers</td><td>0.1</td><td>10</td><td>0.3</td><td>30%</td><td>1.44×</td><td>77.1%</td></tr>
+          <tr class="gasp sep"><td>Both layers</td><td>0.1</td><td>1</td><td>0.3</td><td>30%</td><td>1.44×</td><td>77.3%</td></tr>
+          <tr class="gasp"><td>Both layers</td><td>0.1</td><td>100</td><td>0.3</td><td>30%</td><td>1.44×</td><td>77.1%</td></tr>
+          <tr class="gasp"><td>Both layers</td><td>0.01</td><td>100</td><td>0.3</td><td>26%</td><td>1.34×</td><td>77.0%</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="citation">Citation</h2>
+    <div class="copy-row"><button class="copy-btn" type="button" data-copy="bibtex">Copy BibTeX</button></div>
+<pre id="bibtex">@inproceedings{palma2026gasp,
+  title     = {Group-regularized Adaptive Structured Pruning ({GASP})},
+  author    = {Palma, Leandro and Poe, Kyle and Tarmoun, Salma and
+               MacDonald, Lachlan Ewen and Haeffele, Benjamin D. and
+               Vidal, Ren{\'e}},
+  booktitle = {Proceedings of the Asian Conference on Computer Vision (ACCV)},
+  year      = {2026}
+}</pre>
+
+    <h2>Acknowledgments</h2>
+    <p>Supported by the NSF under grant 2031985, the Simons Foundation under grant 814201, the ONR MURI Program under grant 503405-78051, and University of Pennsylvania startup funds.</p>
+
+    <footer class="site-footer">
+      <p>The PDF on this page is the authors' accepted manuscript. The final version will appear in the ACCV 2026 proceedings (Springer LNCS).</p>
+      <p><a href="../">Back to Leandro Palma's homepage</a></p>
+    </footer>
+  </main>
+
+  <script>
+  (function () {
+    var H = 10, D = 6;
+    var seed = 7;
+    function rand() { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; }
+
+    // Each group gets its own scale so norms differ clearly between groups.
+    var scale = [], W1 = [], W2 = [];
+    for (var i = 0; i < H; i++) scale.push(0.25 + 0.75 * rand());
+    for (var i = 0; i < H; i++) { W1.push([]); for (var j = 0; j < D; j++) W1[i].push(scale[i] * (0.35 + 0.65 * rand())); }
+    for (var j = 0; j < D; j++) { W2.push([]); for (var i = 0; i < H; i++) W2[j].push(scale[i] * (0.35 + 0.65 * rand())); }
+
+    var norms = [], maxW = 0;
+    for (var i = 0; i < H; i++) {
+      var n = 0;
+      for (var j = 0; j < D; j++) { n += W1[i][j] * W1[i][j] + W2[j][i] * W2[j][i]; maxW = Math.max(maxW, W1[i][j], W2[j][i]); }
+      norms.push(Math.sqrt(n));
+    }
+    var order = norms.map(function (n, i) { return i; }).sort(function (a, b) { return norms[a] - norms[b]; });
+
+    var w1El = document.getElementById("w1"), w2El = document.getElementById("w2");
+    w1El.style.gridTemplateColumns = "repeat(" + D + ", var(--c))";
+    w2El.style.gridTemplateColumns = "repeat(" + H + ", var(--c))";
+    var cells = []; for (var i = 0; i < H; i++) cells.push([]);
+
+    function mk(group, v) {
+      var c = document.createElement("div");
+      c.className = "cell";
+      c.dataset.g = group;
+      c.dataset.o = (0.18 + 0.82 * v / maxW).toFixed(3);
+      c.style.opacity = c.dataset.o;
+      cells[group].push(c);
+      return c;
+    }
+    for (var i = 0; i < H; i++) for (var j = 0; j < D; j++) w1El.appendChild(mk(i, W1[i][j]));
+    for (var j = 0; j < D; j++) for (var i = 0; i < H; i++) w2El.appendChild(mk(i, W2[j][i]));
+
+    var slider = document.getElementById("s-slider"), out = document.getElementById("s-out"), count = document.getElementById("s-count");
+    function update() {
+      var s = parseFloat(slider.value), k = Math.round(s * H);
+      out.textContent = s.toFixed(1);
+      count.textContent = k + " of " + H + " groups removed";
+      var pruned = {}; for (var r = 0; r < k; r++) pruned[order[r]] = true;
+      for (var g = 0; g < H; g++) cells[g].forEach(function (c) {
+        if (pruned[g]) { c.classList.add("pruned"); c.style.opacity = 1; }
+        else { c.classList.remove("pruned"); c.style.opacity = c.dataset.o; }
+      });
+    }
+    slider.addEventListener("input", update);
+    update();
+
+    function hl(g, on) { cells[g].forEach(function (c) { c.classList.toggle("hl", on); }); }
+    [w1El, w2El].forEach(function (el) {
+      el.addEventListener("mouseover", function (e) { if (e.target.dataset.g) hl(+e.target.dataset.g, true); });
+      el.addEventListener("mouseout", function (e) { if (e.target.dataset.g) hl(+e.target.dataset.g, false); });
+    });
+
+    document.querySelectorAll("[data-copy]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var t = document.getElementById(b.dataset.copy).textContent;
+        if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () {
+          b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy BibTeX"; }, 1500);
+        });
+      });
+    });
+  })();
+  </script>
+</body>
+</html>
